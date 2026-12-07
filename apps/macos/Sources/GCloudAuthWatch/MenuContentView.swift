@@ -127,7 +127,7 @@ struct MenuContentView: View {
                         Spacer()
                         Text(rem > 0 ? ADCMonitor.formatCompactDuration(seconds: rem) : "\(report.sessionHours)h 経過")
                             .font(.caption.monospacedDigit())
-                            .foregroundStyle(rem > 1800 ? .primary : .orange)
+                            .foregroundStyle(rem > 1800 ? Color.primary : Color.orange)
                     }
                     ProgressView(value: clamped, total: total)
                         .tint(statusColor)
