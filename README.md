@@ -30,6 +30,35 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
+### macOS: Gatekeeper の警告について
+
+Releases の macOS 版はアドホック署名のみで、Apple の公証（notarization）を受けていません。そのためブラウザでダウンロードした `.app` / CLI を初回起動すると、「開発元を検証できないため開けません」「Apple は悪質なソフトウェアがないことを確認できません」といった警告が表示されます。`SHA256SUMS.txt` でファイルの整合性を確認したうえで、次のいずれかの方法で許可してください。
+
+**方法 1: 隔離属性（quarantine）を外す（推奨・CLI も対象）**
+
+```bash
+# メニューバーアプリ
+unzip GCloudAuthWatch-v0.1.0-macos-universal.zip
+xattr -dr com.apple.quarantine GCloudAuthWatch.app
+mv GCloudAuthWatch.app /Applications/
+open /Applications/GCloudAuthWatch.app
+
+# 単体 CLI
+tar -xzf gcloud-auth-watch-cli-v0.1.0-macos-universal.tar.gz gcloud-auth-watch
+xattr -d com.apple.quarantine gcloud-auth-watch 2>/dev/null || true
+sudo install -m 755 gcloud-auth-watch /usr/local/bin/
+```
+
+**方法 2: システム設定から許可する**
+
+1. `GCloudAuthWatch.app` をダブルクリックし、警告ダイアログを閉じる。
+2. **システム設定 → プライバシーとセキュリティ** を開き、下部の「"GCloudAuthWatch" は開発元を確認できないため、使用がブロックされました」の横にある **「このまま開く」** をクリック。
+3. 再度起動し、ダイアログで **「開く」** を選択（管理者パスワードを求められる場合があります）。
+
+> macOS 14 (Sonoma) 以前では、Finder で右クリック（Control + クリック）→ **「開く」** でも許可できます。macOS 15 (Sequoia) 以降はこの方法が使えないため、方法 1 か方法 2 を使ってください。
+
+`curl` や `gh release download` でダウンロードしたファイルには隔離属性が付かないため、通常この手順は不要です。
+
 ## ソースからのクイックスタート
 
 ### 1. Rust CLI & シェルプロンプト統合（全 OS 共通）
