@@ -161,7 +161,7 @@ internal sealed class StatusFlyoutForm : Form
         // 4. Primary & Secondary Actions
         _reauthButton = new Button
         {
-            Text = "再認証 (gcloud auth login --update-adc --force)",
+            Text = "ブラウザで再認証",
             Height = 36,
             Dock = DockStyle.Fill,
             BackColor = Color.FromArgb(37, 99, 235),
@@ -321,7 +321,7 @@ internal sealed class StatusFlyoutForm : Form
         _reauthButton.Enabled = !isAuthenticating;
         _reauthButton.Text = isAuthenticating
             ? "ブラウザで認証待機中…"
-            : "再認証 (gcloud auth login --update-adc --force)";
+            : "ブラウザで再認証";
 
         if (!string.IsNullOrWhiteSpace(lastError))
         {

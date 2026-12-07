@@ -76,13 +76,13 @@ Releases の macOS 版はアドホック署名のみで、Apple の公証（nota
 
 ```bash
 # メニューバーアプリ
-unzip GCloudAuthWatch-v0.1.1-macos-universal.zip
+unzip GCloudAuthWatch-v0.1.2-macos-universal.zip
 xattr -dr com.apple.quarantine GCloudAuthWatch.app
 mv GCloudAuthWatch.app /Applications/
 open /Applications/GCloudAuthWatch.app
 
 # 単体 CLI
-tar -xzf gcloud-auth-watch-cli-v0.1.1-macos-universal.tar.gz gcloud-auth-watch
+tar -xzf gcloud-auth-watch-cli-v0.1.2-macos-universal.tar.gz gcloud-auth-watch
 xattr -d com.apple.quarantine gcloud-auth-watch 2>/dev/null || true
 sudo install -m 755 gcloud-auth-watch /usr/local/bin/
 ```

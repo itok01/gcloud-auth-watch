@@ -149,14 +149,16 @@ struct MenuContentView: View {
                         Text("ブラウザで認証待機中…")
                     } else {
                         Image(systemName: "key.fill")
-                        Text("再認証 (gcloud auth login --update-adc --force)")
+                        Text("ブラウザで再認証")
                     }
                 }
+                .lineLimit(1)
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .disabled(monitor.isAuthenticating)
+            .help("gcloud auth login --update-adc --force を実行して、セッションを新しく開始します")
 
             HStack(spacing: 8) {
                 Button {
@@ -177,6 +179,13 @@ struct MenuContentView: View {
                 }
                 .buttonStyle(.bordered)
             }
+
+            Text("gcloud auth login --update-adc --force")
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .textSelection(.enabled)
         }
     }
 
