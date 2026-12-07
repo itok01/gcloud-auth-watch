@@ -58,7 +58,8 @@ pub fn candidate_bin_dirs() -> Vec<PathBuf> {
 }
 
 pub fn augmented_path_env() -> OsString {
-    env::join_paths(candidate_bin_dirs()).unwrap_or_else(|_| env::var_os("PATH").unwrap_or_default())
+    env::join_paths(candidate_bin_dirs())
+        .unwrap_or_else(|_| env::var_os("PATH").unwrap_or_default())
 }
 
 pub fn find_gcloud_binary() -> Option<PathBuf> {
@@ -127,7 +128,9 @@ pub fn run_login_update_adc(account: Option<&str>, interactive_tty: bool) -> Res
 
     let mut cmd = Command::new(&gcloud);
     cmd.env("PATH", augmented_path_env());
-    cmd.args(["auth", "login", "--update-adc"]);
+    // `--force` is essential: without it gcloud re-uses the stored credential ("Re-using locally
+    // stored credentials") and the Google Cloud session is NOT renewed.
+    cmd.args(["auth", "login", "--update-adc", "--force"]);
 
     if let Some(acc) = account {
         if !acc.trim().is_empty() {
@@ -154,7 +157,7 @@ pub fn run_login_update_adc(account: Option<&str>, interactive_tty: bool) -> Res
         Ok(())
     } else {
         Err(format!(
-            "`gcloud auth login --update-adc` exited with status {status}"
+            "`gcloud auth login --update-adc --force` exited with status {status}"
         ))
     }
 }

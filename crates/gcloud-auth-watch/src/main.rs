@@ -1,10 +1,11 @@
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use gcloud_auth_watch::cache::{clear_refresh_lock, write_cache};
 use gcloud_auth_watch::config::GcloudPaths;
 use gcloud_auth_watch::gcloud_bin::{find_gcloud_binary, run_login_update_adc};
 use gcloud_auth_watch::probe::{
     format_duration_hm, run_probe, HealthState, ProbeOptions, StatusReport,
 };
+use gcloud_auth_watch::settings::{resolve_session_hours, resolve_warn_minutes, SharedConfig};
 use gcloud_auth_watch::shell::{
     generate_init_script, render_prompt, InitShell, PromptFormat, PromptRenderOptions,
 };
@@ -37,13 +38,15 @@ enum Commands {
         #[arg(long)]
         write_cache: bool,
 
-        /// Expected Google Cloud session length in hours (0 to disable countdown)
-        #[arg(long, default_value_t = 16)]
-        session_hours: u64,
+        /// Expected Google Cloud session length in hours (0 to disable countdown).
+        /// Defaults to `session_hours` in config.toml, or 16
+        #[arg(long)]
+        session_hours: Option<u64>,
 
-        /// Warning threshold in minutes before expected session expiration
-        #[arg(long, default_value_t = 30)]
-        warn_minutes: u64,
+        /// Warning threshold in minutes before expected session expiration.
+        /// Defaults to `warn_minutes` in config.toml, or 30
+        #[arg(long)]
+        warn_minutes: Option<u64>,
 
         /// Skip checking `gcloud auth print-access-token` and check ADC only
         #[arg(long)]
@@ -52,11 +55,13 @@ enum Commands {
 
     /// Silently probe and update the shared cache file (used by background prompt hooks)
     Refresh {
-        #[arg(long, default_value_t = 16)]
-        session_hours: u64,
+        /// Defaults to `session_hours` in config.toml, or 16
+        #[arg(long)]
+        session_hours: Option<u64>,
 
-        #[arg(long, default_value_t = 30)]
-        warn_minutes: u64,
+        /// Defaults to `warn_minutes` in config.toml, or 30
+        #[arg(long)]
+        warn_minutes: Option<u64>,
 
         #[arg(long)]
         adc_only: bool,
@@ -80,11 +85,13 @@ enum Commands {
         #[arg(long, default_value_t = 300)]
         ttl_seconds: i64,
 
-        #[arg(long, default_value_t = 16)]
-        session_hours: u64,
+        /// Defaults to `session_hours` in config.toml, or 16
+        #[arg(long)]
+        session_hours: Option<u64>,
 
-        #[arg(long, default_value_t = 30)]
-        warn_minutes: u64,
+        /// Defaults to `warn_minutes` in config.toml, or 30
+        #[arg(long)]
+        warn_minutes: Option<u64>,
     },
 
     /// Print shell initialization snippet for ~/.zshrc, ~/.bashrc, or ~/.config/starship.toml
@@ -97,7 +104,7 @@ enum Commands {
         only_when_unhealthy: bool,
     },
 
-    /// Run `gcloud auth login --update-adc` to refresh both gcloud CLI and ADC
+    /// Run `gcloud auth login --update-adc --force` to start a fresh session for both gcloud CLI and ADC
     Login {
         /// Optional Google account email to pass as `--account`
         #[arg(long)]
@@ -110,6 +117,38 @@ enum Commands {
 
     /// Print resolved gcloud, ADC, and cache paths across macOS / Linux / Windows
     Paths,
+
+    /// Show or change shared settings (config.toml) used by the CLI, prompt and tray apps
+    Config {
+        #[command(subcommand)]
+        action: Option<ConfigAction>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ConfigAction {
+    /// Print effective settings (default when no action is given)
+    Show {
+        /// Output machine-readable JSON (used by tray apps)
+        #[arg(long)]
+        json: bool,
+    },
+    /// Persist a setting, e.g. `gcloud-auth-watch config set session-hours 16`
+    Set {
+        #[arg(value_enum)]
+        key: ConfigKey,
+        value: u64,
+    },
+    /// Print the config.toml path
+    Path,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum ConfigKey {
+    /// Session control length in hours (0 disables the countdown)
+    SessionHours,
+    /// Minutes before estimated expiry to warn
+    WarnMinutes,
 }
 
 fn print_human_report(report: &StatusReport) {
@@ -142,7 +181,7 @@ fn print_human_report(report: &StatusReport) {
         println!("gcloud Status  : {:?} - {}", cli.state, cli.message);
     }
     if let Some(ref auth_at) = report.last_authenticated_at {
-        println!("Last Updated   : {auth_at}");
+        println!("Session Start  : {auth_at} (last real login, estimated)");
     }
     if let Some(rem) = report.estimated_remaining_seconds {
         if rem > 0 {
@@ -159,7 +198,7 @@ fn print_human_report(report: &StatusReport) {
         }
     }
     if matches!(report.status, HealthState::Expired | HealthState::Missing) {
-        println!("\nRe-authenticate with:\n  gcloud auth login --update-adc");
+        println!("\nRe-authenticate with:\n  gcloud auth login --update-adc --force");
     }
 }
 
@@ -191,8 +230,8 @@ fn main() -> ExitCode {
         json: false,
         short: false,
         write_cache: true,
-        session_hours: 16,
-        warn_minutes: 30,
+        session_hours: None,
+        warn_minutes: None,
         adc_only: false,
     });
 
@@ -206,8 +245,8 @@ fn main() -> ExitCode {
             adc_only,
         } => {
             let opts = ProbeOptions {
-                session_hours,
-                warn_minutes,
+                session_hours: resolve_session_hours(session_hours),
+                warn_minutes: resolve_warn_minutes(warn_minutes),
                 check_cli: !adc_only,
             };
             match run_probe(&opts) {
@@ -254,8 +293,8 @@ fn main() -> ExitCode {
                 }
             };
             let opts = ProbeOptions {
-                session_hours,
-                warn_minutes,
+                session_hours: resolve_session_hours(session_hours),
+                warn_minutes: resolve_warn_minutes(warn_minutes),
                 check_cli: !adc_only,
             };
             let code = match run_probe(&opts) {
@@ -290,8 +329,8 @@ fn main() -> ExitCode {
                 only_when_unhealthy,
                 no_color,
                 ttl_seconds,
-                session_hours,
-                warn_minutes,
+                session_hours: resolve_session_hours(session_hours),
+                warn_minutes: resolve_warn_minutes(warn_minutes),
             };
             if let Some(segment) = render_prompt(&paths, &opts) {
                 print!("{segment}");
@@ -325,6 +364,9 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Commands::Config { action } => {
+            run_config(action.unwrap_or(ConfigAction::Show { json: false }))
+        }
         Commands::Paths => match GcloudPaths::resolve() {
             Ok(paths) => {
                 println!("Config dir   : {}", paths.config_dir.display());
@@ -348,5 +390,61 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+    }
+}
+
+fn run_config(action: ConfigAction) -> ExitCode {
+    match action {
+        ConfigAction::Show { json } => {
+            let cfg = SharedConfig::load();
+            let path = SharedConfig::path().map(|p| p.display().to_string());
+            if json {
+                let out = serde_json::json!({
+                    "path": path,
+                    "file_exists": SharedConfig::exists(),
+                    "session_hours": cfg.session_hours(),
+                    "warn_minutes": cfg.warn_minutes(),
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&out).expect("serialize config")
+                );
+            } else {
+                println!("Config file   : {}", path.as_deref().unwrap_or("(unknown)"));
+                println!("session_hours : {}", cfg.session_hours());
+                println!("warn_minutes  : {}", cfg.warn_minutes());
+            }
+            ExitCode::SUCCESS
+        }
+        ConfigAction::Set { key, value } => {
+            let mut cfg = SharedConfig::load();
+            match key {
+                ConfigKey::SessionHours => cfg.session_hours = Some(value),
+                ConfigKey::WarnMinutes => cfg.warn_minutes = Some(value),
+            }
+            match cfg.save() {
+                Ok(path) => {
+                    // Recompute the shared prompt cache with the new values right away.
+                    if let (Ok(paths), Ok(report)) =
+                        (GcloudPaths::resolve(), run_probe(&ProbeOptions::default()))
+                    {
+                        let _ = write_cache(&paths, &report);
+                    }
+                    println!("Saved {}", path.display());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("Error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        ConfigAction::Path => {
+            match SharedConfig::path() {
+                Some(p) => println!("{}", p.display()),
+                None => return ExitCode::FAILURE,
+            }
+            ExitCode::SUCCESS
+        }
     }
 }

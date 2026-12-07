@@ -50,7 +50,76 @@ internal sealed class TrayApplicationContext : ApplicationContext
         SetupGcloudDirectoryWatcher();
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
-        _ = CheckNowAsync();
+        _ = InitializeAsync();
+    }
+
+    private async Task InitializeAsync()
+    {
+        await LoadSharedConfigAsync();
+        await CheckNowAsync();
+    }
+
+    /// <summary>
+    /// Session length lives in the shared config.toml (`gcloud-auth-watch config`) so the tray,
+    /// the shell prompt and the CLI always agree. On first launch after upgrading from v0.1.0,
+    /// a value previously chosen in this tray is migrated into config.toml.
+    /// </summary>
+    private async Task LoadSharedConfigAsync()
+    {
+        string? helperExe = ResolveHelperBinary();
+        if (helperExe is null)
+        {
+            return;
+        }
+        try
+        {
+            var result = await RunHelperProcessAsync(helperExe, ["config", "show", "--json"]);
+            if (result.ExitCode != 0)
+            {
+                return;
+            }
+            using var doc = JsonDocument.Parse(result.Stdout);
+            bool fileExists = doc.RootElement.GetProperty("file_exists").GetBoolean();
+            int sharedHours = doc.RootElement.GetProperty("session_hours").GetInt32();
+            if (!fileExists && _settings.SessionHours != sharedHours)
+            {
+                await RunHelperProcessAsync(
+                    helperExe,
+                    ["config", "set", "session-hours", _settings.SessionHours.ToString()]);
+            }
+            else
+            {
+                _settings.SessionHours = sharedHours;
+                _settings.Save();
+            }
+        }
+        catch
+        {
+            // Fall back to the locally stored value
+        }
+    }
+
+    private async Task PersistSessionHoursAsync(int sessionHours)
+    {
+        string? helperExe = ResolveHelperBinary();
+        if (helperExe is not null)
+        {
+            try
+            {
+                var result = await RunHelperProcessAsync(
+                    helperExe,
+                    ["config", "set", "session-hours", sessionHours.ToString()]);
+                if (result.ExitCode != 0)
+                {
+                    _lastError = string.IsNullOrWhiteSpace(result.Stderr) ? "設定の保存に失敗しました" : result.Stderr.Trim();
+                }
+            }
+            catch (Exception ex)
+            {
+                _lastError = ex.Message;
+            }
+        }
+        await CheckNowAsync();
     }
 
     public async Task CheckNowAsync()
@@ -74,15 +143,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
             var result = await RunHelperProcessAsync(
                 helperExe,
-                [
-                    "status",
-                    "--json",
-                    "--write-cache",
-                    "--session-hours",
-                    _settings.SessionHours.ToString(),
-                    "--warn-minutes",
-                    "30"
-                ]);
+                // Session length / warning threshold come from the shared config.toml.
+                ["status", "--json", "--write-cache"]);
 
             var parsed = JsonSerializer.Deserialize<StatusReport>(result.Stdout);
             if (parsed is not null)
@@ -170,7 +232,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 Process.Start(new ProcessStartInfo
                 {
                     FileName = wtPath,
-                    Arguments = "powershell -NoExit -Command \"gcloud auth login --update-adc\"",
+                    Arguments = "powershell -NoExit -Command \"gcloud auth login --update-adc --force\"",
                     UseShellExecute = true,
                 });
             }
@@ -179,7 +241,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 Process.Start(new ProcessStartInfo
                 {
                     FileName = "powershell.exe",
-                    Arguments = "-NoExit -Command \"gcloud auth login --update-adc\"",
+                    Arguments = "-NoExit -Command \"gcloud auth login --update-adc --force\"",
                     UseShellExecute = true,
                 });
             }
@@ -195,7 +257,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     {
         try
         {
-            Clipboard.SetText("gcloud auth login --update-adc");
+            Clipboard.SetText("gcloud auth login --update-adc --force");
         }
         catch
         {
@@ -215,7 +277,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         if (sessionChanged)
         {
-            _ = CheckNowAsync();
+            _ = PersistSessionHoursAsync(sessionHours);
         }
     }
 
@@ -251,7 +313,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         menu.Items.Add("状態パネルを表示", null, (_, _) => _flyout.ShowNearTray());
         menu.Items.Add("今すぐ再確認", null, async (_, _) => await CheckNowAsync());
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("再認証 (gcloud auth login --update-adc)", null, async (_, _) => await ReauthenticateInBrowserAsync());
+        menu.Items.Add("再認証 (gcloud auth login --update-adc --force)", null, async (_, _) => await ReauthenticateInBrowserAsync());
         menu.Items.Add("Terminalで再認証を開く", null, (_, _) => ReauthenticateInTerminal());
         menu.Items.Add("コマンドをコピー", null, (_, _) => CopyLoginCommand());
         menu.Items.Add(new ToolStripSeparator());

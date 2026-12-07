@@ -1,8 +1,9 @@
 use crate::config::{ActiveConfigInfo, AdcFile, GcloudPaths};
 use crate::gcloud_bin::{find_gcloud_binary, gcloud_command};
+use crate::session::resolve_session_start;
+use crate::settings::SharedConfig;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
@@ -58,10 +59,12 @@ pub struct ProbeOptions {
 }
 
 impl Default for ProbeOptions {
+    /// Session length and warning threshold come from the shared `config.toml`.
     fn default() -> Self {
+        let cfg = SharedConfig::load();
         Self {
-            session_hours: 16,
-            warn_minutes: 30,
+            session_hours: cfg.session_hours(),
+            warn_minutes: cfg.warn_minutes(),
             check_cli: true,
         }
     }
@@ -102,14 +105,19 @@ pub fn run_probe(options: &ProbeOptions) -> Result<StatusReport, String> {
     let gcloud_bin = find_gcloud_binary();
     let now = Utc::now();
 
-    let (mtime_dt, elapsed_seconds, estimated_remaining_seconds) =
-        compute_file_timing(&paths.adc_file, now, options.session_hours);
-
     let adc_loaded = if paths.adc_file.exists() {
         Some(AdcFile::load(&paths.adc_file))
     } else {
         None
     };
+
+    let session_start = resolve_session_start(
+        &paths,
+        adc_loaded.as_ref().and_then(|r| r.as_ref().ok()),
+        now,
+    );
+    let (elapsed_seconds, estimated_remaining_seconds) =
+        compute_session_timing(session_start, now, options.session_hours);
 
     let (adc_status, cli_status) = std::thread::scope(|s| {
         let adc_handle = s.spawn(|| {
@@ -162,7 +170,8 @@ pub fn run_probe(options: &ProbeOptions) -> Result<StatusReport, String> {
         quota_project,
         adc_path: paths.adc_file.display().to_string(),
         gcloud_path: gcloud_bin.map(|p| p.display().to_string()),
-        last_authenticated_at: mtime_dt.map(|dt| dt.to_rfc3339_opts(SecondsFormat::Secs, true)),
+        last_authenticated_at: session_start
+            .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Secs, true)),
         elapsed_seconds,
         session_hours: options.session_hours,
         estimated_remaining_seconds: effective_remaining,
@@ -170,25 +179,17 @@ pub fn run_probe(options: &ProbeOptions) -> Result<StatusReport, String> {
     })
 }
 
-fn compute_file_timing(
-    adc_path: &Path,
+fn compute_session_timing(
+    session_start: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
     session_hours: u64,
-) -> (Option<DateTime<Utc>>, Option<i64>, Option<i64>) {
-    let Ok(meta) = fs::metadata(adc_path) else {
-        return (None, None, None);
+) -> (Option<i64>, Option<i64>) {
+    let Some(start) = session_start else {
+        return (None, None);
     };
-    let Ok(modified) = meta.modified() else {
-        return (None, None, None);
-    };
-    let mtime: DateTime<Utc> = modified.into();
-    let elapsed = (now - mtime).num_seconds().max(0);
-    let remaining = if session_hours > 0 {
-        Some((session_hours as i64 * 3600) - elapsed)
-    } else {
-        None
-    };
-    (Some(mtime), Some(elapsed), remaining)
+    let elapsed = (now - start).num_seconds().max(0);
+    let remaining = (session_hours > 0).then(|| (session_hours as i64 * 3600) - elapsed);
+    (Some(elapsed), remaining)
 }
 
 fn probe_adc(
@@ -239,7 +240,12 @@ fn probe_adc(
     };
 
     let out = gcloud_command(gcloud)
-        .args(["auth", "application-default", "print-access-token", "--quiet"])
+        .args([
+            "auth",
+            "application-default",
+            "print-access-token",
+            "--quiet",
+        ])
         .output();
 
     let status = classify_gcloud_token_output(out, "ADC");

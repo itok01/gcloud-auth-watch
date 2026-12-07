@@ -149,7 +149,7 @@ struct MenuContentView: View {
                         Text("ブラウザで認証待機中…")
                     } else {
                         Image(systemName: "key.fill")
-                        Text("再認証 (gcloud auth login --update-adc)")
+                        Text("再認証 (gcloud auth login --update-adc --force)")
                     }
                 }
                 .frame(maxWidth: .infinity)

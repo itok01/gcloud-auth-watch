@@ -6,6 +6,7 @@ use gcloud_auth_watch::gcloud_bin::{augmented_path_env, run_login_update_adc};
 use gcloud_auth_watch::probe::{
     format_duration_hm, run_probe, HealthState, ProbeOptions, StatusReport,
 };
+use gcloud_auth_watch::settings::SharedConfig;
 use ksni::TrayMethods;
 use notify::{RecursiveMode, Watcher};
 use notify_rust::{Notification, Timeout};
@@ -221,7 +222,7 @@ impl ksni::Tray for LinuxTray {
                 label: if self.is_authenticating {
                     "ブラウザで認証待機中…".to_owned()
                 } else {
-                    "再認証 (gcloud auth login --update-adc)".to_owned()
+                    "再認証 (gcloud auth login --update-adc --force)".to_owned()
                 },
                 enabled: !self.is_authenticating,
                 activate: Box::new(|this: &mut Self| {
@@ -388,7 +389,8 @@ impl ksni::Tray for LinuxTray {
 }
 
 pub async fn run_linux_tray() -> Result<(), String> {
-    let settings = LinuxTraySettings::load();
+    let mut settings = LinuxTraySettings::load();
+    sync_session_hours_with_shared_config(&mut settings);
     let (tx, mut rx) = unbounded_channel::<TrayAction>();
 
     let tray = LinuxTray {
@@ -481,7 +483,7 @@ pub async fn run_linux_tray() -> Result<(), String> {
                         let probe_res = tokio::task::spawn_blocking(move || {
                             let opts = ProbeOptions {
                                 session_hours,
-                                warn_minutes: 30,
+                                warn_minutes: SharedConfig::load().warn_minutes(),
                                 check_cli: true,
                             };
                             let res = run_probe(&opts);
@@ -577,6 +579,11 @@ pub async fn run_linux_tray() -> Result<(), String> {
                         if let Some(&hours) = SESSION_HOUR_OPTIONS.get(idx) {
                             current_settings.session_hours = hours;
                             current_settings.save();
+                            let mut shared = SharedConfig::load();
+                            shared.session_hours = Some(hours);
+                            if let Err(e) = shared.save() {
+                                eprintln!("gcloud-auth-watch-tray: {e}");
+                            }
                             let _ = handle
                                 .update(|t: &mut LinuxTray| {
                                     t.settings.session_hours = hours;
@@ -639,12 +646,13 @@ fn setup_gcloud_watcher(tx: UnboundedSender<TrayAction>) -> Option<notify::Recom
     let paths = GcloudPaths::resolve().ok()?;
     let _ = fs::create_dir_all(&paths.config_dir);
 
-    let mut watcher = notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
-        if res.is_ok() {
-            let _ = tx.send(TrayAction::FsChanged);
-        }
-    })
-    .ok()?;
+    let mut watcher =
+        notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
+            if res.is_ok() {
+                let _ = tx.send(TrayAction::FsChanged);
+            }
+        })
+        .ok()?;
 
     watcher
         .watch(&paths.config_dir, RecursiveMode::Recursive)
@@ -700,7 +708,7 @@ fn maybe_notify_transition(
 
 fn open_login_in_terminal() -> Result<(), String> {
     let shell_script =
-        "gcloud auth login --update-adc; echo ''; echo 'Press Enter to close...'; read _";
+        "gcloud auth login --update-adc --force; echo ''; echo 'Press Enter to close...'; read _";
 
     let mut candidates: Vec<(String, Vec<&str>)> = Vec::new();
     if let Ok(term) = env::var("TERMINAL") {
@@ -745,7 +753,7 @@ fn open_login_in_terminal() -> Result<(), String> {
 }
 
 fn copy_login_command_to_clipboard() -> Result<(), String> {
-    let text = b"gcloud auth login --update-adc";
+    let text = b"gcloud auth login --update-adc --force";
 
     let tools: &[(&str, &[&str])] = if env::var_os("WAYLAND_DISPLAY").is_some() {
         &[
@@ -781,4 +789,20 @@ fn copy_login_command_to_clipboard() -> Result<(), String> {
     }
 
     Err("クリップボードツール (wl-copy / xclip / xsel) が見つかりませんでした".to_string())
+}
+
+/// Session length lives in the shared config.toml so the tray, the shell prompt and the CLI agree.
+/// On first launch after upgrading from v0.1.0, a value chosen in this tray is migrated into it.
+fn sync_session_hours_with_shared_config(settings: &mut LinuxTraySettings) {
+    let shared = SharedConfig::load();
+    if !SharedConfig::exists() && settings.session_hours != shared.session_hours() {
+        let migrated = SharedConfig {
+            session_hours: Some(settings.session_hours),
+            ..shared
+        };
+        let _ = migrated.save();
+    } else {
+        settings.session_hours = shared.session_hours();
+        settings.save();
+    }
 }

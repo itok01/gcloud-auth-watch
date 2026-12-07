@@ -11,12 +11,16 @@ final class ADCMonitor: ObservableObject {
     @Published private(set) var isAuthenticating: Bool = false
     @Published private(set) var lastError: String?
 
-    @Published var sessionHours: Int {
+    /// Mirrors `session_hours` in the shared config.toml (`gcloud-auth-watch config`), so the
+    /// menu bar, the shell prompt and the CLI always use the same session length.
+    @Published var sessionHours: Int = 16 {
         didSet {
-            UserDefaults.standard.set(sessionHours, forKey: "sessionHours")
-            Task { await checkNow() }
+            guard !isApplyingSharedConfig, oldValue != sessionHours else { return }
+            let value = sessionHours
+            Task { await self.persistSessionHours(value) }
         }
     }
+    private var isApplyingSharedConfig = false
 
     @Published var pollIntervalMinutes: Int {
         didSet {
@@ -52,13 +56,11 @@ final class ADCMonitor: ObservableObject {
     init() {
         let defaults = UserDefaults.standard
         defaults.register(defaults: [
-            "sessionHours": 16,
             "pollIntervalMinutes": 5,
             "showRemainingInMenuBar": true,
             "notificationsEnabled": true
         ])
 
-        self.sessionHours = defaults.integer(forKey: "sessionHours")
         let savedPoll = defaults.integer(forKey: "pollIntervalMinutes")
         self.pollIntervalMinutes = savedPoll > 0 ? savedPoll : 5
         self.showRemainingInMenuBar = defaults.bool(forKey: "showRemainingInMenuBar")
@@ -74,8 +76,51 @@ final class ADCMonitor: ObservableObject {
         restartPollingTimer()
 
         Task {
+            await loadSharedConfig()
             await checkNow()
         }
+    }
+
+    private struct SharedConfigDTO: Decodable {
+        let fileExists: Bool
+        let sessionHours: Int
+    }
+
+    /// Loads `session_hours` from config.toml. On first launch after upgrading from v0.1.0,
+    /// migrates a value previously chosen in this app (UserDefaults) into config.toml.
+    private func loadSharedConfig() async {
+        guard let helperPath = Self.resolveHelperBinary() else { return }
+        let result = await Self.runProcess(executable: helperPath, arguments: ["config", "show", "--json"])
+        guard case .success(let out) = result, out.exitCode == 0,
+              let data = out.stdout.data(using: .utf8) else { return }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let cfg = try? decoder.decode(SharedConfigDTO.self, from: data) else { return }
+
+        let legacyKey = "sessionHours"
+        if !cfg.fileExists, let legacy = UserDefaults.standard.object(forKey: legacyKey) as? Int,
+           legacy != cfg.sessionHours {
+            UserDefaults.standard.removeObject(forKey: legacyKey)
+            sessionHours = legacy  // didSet persists it to config.toml
+            return
+        }
+        UserDefaults.standard.removeObject(forKey: legacyKey)
+        isApplyingSharedConfig = true
+        sessionHours = cfg.sessionHours
+        isApplyingSharedConfig = false
+    }
+
+    private func persistSessionHours(_ hours: Int) async {
+        guard let helperPath = Self.resolveHelperBinary() else { return }
+        let result = await Self.runProcess(
+            executable: helperPath,
+            arguments: ["config", "set", "session-hours", String(hours)]
+        )
+        if case .success(let out) = result, out.exitCode != 0 {
+            let msg = out.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            lastError = msg.isEmpty ? "設定の保存に失敗しました" : msg
+        }
+        await checkNow()
     }
 
     var menuBarSymbolName: String {
@@ -149,17 +194,11 @@ final class ADCMonitor: ObservableObject {
             return
         }
 
-        let currentSessionHours = self.sessionHours
         // `--write-cache` keeps ~/.cache/gcloud-auth-watch/status.json up to date for Zsh/Bash prompts!
+        // Session length / warning threshold come from the shared config.toml.
         let result = await Self.runProcess(
             executable: helperPath,
-            arguments: [
-                "status",
-                "--json",
-                "--write-cache",
-                "--session-hours", String(currentSessionHours),
-                "--warn-minutes", "30"
-            ]
+            arguments: ["status", "--json", "--write-cache"]
         )
 
         switch result {
@@ -215,7 +254,7 @@ final class ADCMonitor: ObservableObject {
     }
 
     func reauthenticateInTerminal() {
-        let cmd = "gcloud auth login --update-adc"
+        let cmd = "gcloud auth login --update-adc --force"
         let script = """
         tell application "Terminal"
             activate
@@ -233,7 +272,7 @@ final class ADCMonitor: ObservableObject {
 
     func copyLoginCommand() {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString("gcloud auth login --update-adc", forType: .string)
+        NSPasteboard.general.setString("gcloud auth login --update-adc --force", forType: .string)
     }
 
     private func restartPollingTimer() {

@@ -12,9 +12,47 @@
    - `gcloud-auth-watch prompt` はローカルのキャッシュファイルと設定ファイルのみを読むため、Enter キー押下時の遅延は 2ms 未満。
    - キャッシュが古い（デフォルト 5分経過）または ADC ファイルの更新時刻 (`mtime`) が変わった場合は、バックグラウンドで `gcloud-auth-watch refresh` をデタッチ起動して次回プロンプト表示時に自動反映。
 3. **3 OS ネイティブ常駐 UI (`apps/`)**:
-   - **macOS (`apps/macos` — Swift / SwiftUI `MenuBarExtra`)**: メニューバー常駐、残り時間カウントダウン、`kqueue` ファイル監視、スリープ復帰時即時チェック、macOS ネイティブ通知、ワンクリック `--update-adc` 再認証。
+   - **macOS (`apps/macos` — Swift / SwiftUI `MenuBarExtra`)**: メニューバー常駐、残り時間カウントダウン、`kqueue` ファイル監視、スリープ復帰時即時チェック、macOS ネイティブ通知、ワンクリック `--update-adc --force` 再認証。
    - **Windows (`apps/windows` — C# / .NET 8 WinForms `NotifyIcon` + Flyout)**: PerMonitorV2 HighDPI 対応タスクトレイ常駐、左クリックポップオーバー、`FileSystemWatcher` (`%APPDATA%\gcloud`)、`PowerModes.Resume` スリープ復帰検知、Windows トースト通知、レジストリ自動起動設定、ワンクリック再認証。
    - **Linux (`apps/linux` — Pure Rust `ksni` `StatusNotifierItem` D-Bus)**: C ライブラリ依存なし・Wayland / X11 両対応の SNI トレイ常駐、ARGB32 動的ステータスアイコン、`inotify` ファイル監視、サスペンド復帰検知、`org.freedesktop.Notifications` デスクトップ通知、XDG Autostart / `systemd --user` 対応。
+
+## セッション残り時間の推定と設定
+
+Google Cloud のセッション制御（再認証ポリシー）の期限は Google のサーバー側だけで管理されており、リフレッシュトークン・アクセストークン・id_token のどこにも書かれていません。手元で確実に分かるのは「トークン更新が `invalid_rapt` で失敗した」という事実だけなので、本ツールは次の 2 段構えで動作します。
+
+- **失効の判定（確実）**: ADC のリフレッシュトークンを実際に更新し、`invalid_rapt` などのエラーで失効を検知します。
+- **残り時間の目安（推定）**: 「最後に本当にログインした時刻 + セッション長」から残り時間を計算します。ログイン時刻は **ADC のリフレッシュトークンが新しく発行された時刻** として記録します（トークン本体ではなく SHA-256 のハッシュのみを `~/.cache/gcloud-auth-watch/session.json` に保存）。ADC ファイルが書き直されただけではリセットされません。
+
+### 再認証には `--force` が必要です
+
+`gcloud auth login --update-adc` は、保存済みの認証情報がまだ有効な場合 `Re-using locally stored credentials` と表示して **ブラウザ認証を行わずに終了します**。このときセッションは延長されません。期限が切れる前にセッションを更新したい場合は `--force` を付けてください（メニューバー / トレイの「再認証」と `gcloud-auth-watch login` は自動で `--force` を付けます）。
+
+```bash
+gcloud auth login --update-adc --force
+```
+
+### セッション長の設定（CLI・プロンプト・トレイ共通）
+
+セッション長と警告タイミングは共通の設定ファイルに保存され、CLI・シェルプロンプト・各 OS のトレイアプリがすべて同じ値を使います。トレイアプリの「セッション長」メニューで変更した場合もこのファイルに書き込まれます。
+
+| OS | パス |
+|---|---|
+| macOS / Linux | `~/.config/gcloud-auth-watch/config.toml`（`$XDG_CONFIG_HOME` を優先） |
+| Windows | `%APPDATA%\gcloud-auth-watch\config.toml` |
+
+```bash
+gcloud-auth-watch config show                    # 現在の値とファイルの場所
+gcloud-auth-watch config set session-hours 16    # 組織の再認証間隔に合わせる（0 でカウントダウン無効）
+gcloud-auth-watch config set warn-minutes 30     # 期限の何分前に「まもなく期限切れ」にするか
+```
+
+```toml
+# config.toml
+session_hours = 16
+warn_minutes = 30
+```
+
+`--session-hours` / `--warn-minutes` オプションを明示した場合は、そのコマンドに限り設定ファイルより優先されます。環境変数 `GCLOUD_AUTH_WATCH_CONFIG` で設定ファイルのパスを変更できます。
 
 ## GitHub Releases からのインストール & リリース作成
 
@@ -26,8 +64,8 @@
 - `gcloud-auth-watch-vX.Y.Z-linux-x86_64.tar.gz` / `gcloud-auth-watch-vX.Y.Z-linux-aarch64.tar.gz` (CLI + `StatusNotifierItem` トレイ + `.desktop` / `systemd` ユニット)
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+git tag vX.Y.Z
+git push origin vX.Y.Z
 ```
 
 ### macOS: Gatekeeper の警告について
@@ -38,13 +76,13 @@ Releases の macOS 版はアドホック署名のみで、Apple の公証（nota
 
 ```bash
 # メニューバーアプリ
-unzip GCloudAuthWatch-v0.1.0-macos-universal.zip
+unzip GCloudAuthWatch-v0.1.1-macos-universal.zip
 xattr -dr com.apple.quarantine GCloudAuthWatch.app
 mv GCloudAuthWatch.app /Applications/
 open /Applications/GCloudAuthWatch.app
 
 # 単体 CLI
-tar -xzf gcloud-auth-watch-cli-v0.1.0-macos-universal.tar.gz gcloud-auth-watch
+tar -xzf gcloud-auth-watch-cli-v0.1.1-macos-universal.tar.gz gcloud-auth-watch
 xattr -d com.apple.quarantine gcloud-auth-watch 2>/dev/null || true
 sudo install -m 755 gcloud-auth-watch /usr/local/bin/
 ```
