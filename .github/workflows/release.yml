@@ -1,0 +1,149 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS Universal (arm64 + x86_64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build Universal GCloudAuthWatch.app & CLI
+        env:
+          UNIVERSAL: '1'
+        run: ./scripts/bundle-macos-app.sh
+
+      - name: Create macOS Release Archives
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p release-assets
+          # ditto preserves macOS .app bundle structure, permissions, and ad-hoc code signature
+          ditto -c -k --sequesterRsrc --keepParent \
+            dist/GCloudAuthWatch.app \
+            "release-assets/GCloudAuthWatch-${TAG}-macos-universal.zip"
+
+          # Standalone universal CLI archive for terminal / Homebrew / prompt-only users
+          mkdir -p dist/macos-cli
+          cp target/universal-macos/release/gcloud-auth-watch dist/macos-cli/
+          cp LICENSE README.md dist/macos-cli/
+          tar -C dist/macos-cli -czf "release-assets/gcloud-auth-watch-cli-${TAG}-macos-universal.tar.gz" .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: release-assets/*
+
+  build-windows:
+    name: Build Windows (x86_64 Self-Contained)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build Self-Contained Windows Tray & CLI
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -SelfContained
+
+      - name: Create Windows Release ZIP
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Compress-Archive -Path "dist\windows\*" `
+            -DestinationPath "release-assets\GCloudAuthWatch-${env:TAG}-windows-x86_64.zip" `
+            -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: release-assets/*
+
+  build-linux:
+    name: Build Linux (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build Linux CLI & StatusNotifierItem Tray
+        run: ./scripts/package-linux.sh
+
+      - name: Create Linux Release Tarball
+        env:
+          TAG: ${{ github.ref_name }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p release-assets
+          cp LICENSE README.md dist/linux/
+          tar -C dist/linux -czf "release-assets/gcloud-auth-watch-${TAG}-linux-${ARCH}.tar.gz" .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: release-assets/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-macos, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: collected-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd collected-artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or Update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          PRERELEASE_FLAG=""
+          if [[ "${TAG}" == *"-"* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" collected-artifacts/* --clobber
+          else
+            gh release create "${TAG}" collected-artifacts/* \
+              --title "${TAG}" \
+              --generate-notes \
+              ${PRERELEASE_FLAG}
+          fi

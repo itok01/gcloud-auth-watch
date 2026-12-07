@@ -1,0 +1,16 @@
+# Rust
+/target/
+Cargo.lock
+
+# Swift / macOS
+/apps/macos/.build/
+/apps/macos/.swiftpm/
+/dist/
+*.xcodeproj
+*.xcworkspace
+.DS_Store
+
+# Windows / .NET (planned)
+bin/
+obj/
+*.user

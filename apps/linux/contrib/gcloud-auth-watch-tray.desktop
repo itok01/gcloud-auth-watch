@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=GCloud Auth Watch
+Comment=Monitor Google Cloud CLI & ADC session expiration (StatusNotifierItem)
+Exec=gcloud-auth-watch-tray
+Icon=weather-overcast
+Terminal=false
+Categories=Utility;Development;
+StartupNotify=false
